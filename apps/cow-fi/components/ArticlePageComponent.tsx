@@ -14,10 +14,13 @@ import { Article, SharedRichTextComponent } from '../services/cms'
 
 import { CategoryLinks } from '@/components/CategoryLinks'
 import { CmsImage } from '@/components/CmsImage'
+import { HouseAd } from '@/components/HouseAd'
 import { LazyImage } from '@/components/LazyImage'
 import { Link } from '@/components/Link'
 import { SearchBar } from '@/components/SearchBar'
 import { ShareBlock } from '@/components/ShareBlock'
+import { selectHouseAds, type HouseAdSelection } from '@/lib/houseAds/selectHouseAds'
+import { countWords, splitArticleMarkdown } from '@/lib/houseAds/splitArticleMarkdown'
 import {
   ArticleCard,
   ArticleContent,
@@ -69,6 +72,9 @@ export function ArticlePageComponent({
   const pathname = usePathname()
   const fallbackUrl = buildFallbackUrl(pathname)
   const shareTitle = title || 'CoW DAO Article'
+  const articleSlug = attributes?.slug || ''
+  // Deterministic per slug, so the server-rendered HTML and the hydrated page always agree.
+  const houseAds = selectHouseAds({ slug: articleSlug, wordCount: countWords(content) })
 
   const analytics = useCowAnalytics()
   const sendAnalyticsEvent = (action: string, label?: string): void => {
@@ -101,10 +107,30 @@ export function ArticlePageComponent({
             onBreadcrumbClick={handleBreadcrumbClick}
             onCategoryClick={handleCategoryClick}
           />
-          <ArticleBody blocks={blocks} shareTitle={shareTitle} shareUrl={fallbackUrl} onShare={handleShareClick} />
+          <ArticleBody
+            blocks={blocks}
+            shareTitle={shareTitle}
+            shareUrl={fallbackUrl}
+            onShare={handleShareClick}
+            articleSlug={articleSlug}
+            houseAds={houseAds}
+          />
         </ArticleContent>
 
-        <FeaturedArticlesMenu articles={featuredArticles} onClick={handleFeaturedClick} />
+        <SidebarColumn>
+          {houseAds.sidebar && (
+            <SidebarAdSlot>
+              <HouseAd
+                ad={houseAds.sidebar}
+                format="sidebar"
+                articleSlug={articleSlug}
+                position={-1}
+                variant={houseAds.rule}
+              />
+            </SidebarAdSlot>
+          )}
+          <FeaturedArticlesMenu articles={featuredArticles} onClick={handleFeaturedClick} />
+        </SidebarColumn>
       </ContainerCard>
 
       <ReadMoreSection articles={randomArticles} onClick={handleReadMoreClick} />
@@ -137,11 +163,40 @@ const Wrapper = styled.div`
   }
 `
 
+// Replaces the bare sticky menu as the flex child of the article row. The house ad scrolls away in normal flow
+// above the menu, so the menu keeps its own sticky behaviour.
+const SidebarColumn = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: 2.4rem;
+  flex: 1;
+  width: 100%;
+  max-width: 34.4rem;
+
+  > :last-child {
+    flex: none;
+    max-width: none;
+  }
+
+  ${Media.upToMedium()} {
+    max-width: 100%;
+  }
+`
+
+// 280px card: desktop only. Mobile readers get the inline and end-of-article units instead.
+const SidebarAdSlot = styled.div`
+  ${Media.upToMedium()} {
+    display: none;
+  }
+`
+
 interface ArticleBodyProps {
   blocks?: SharedRichTextComponent[]
   shareUrl: string
   shareTitle: string
   onShare: () => void
+  articleSlug: string
+  houseAds: HouseAdSelection
 }
 
 interface ArticleCategoriesProps {
@@ -169,13 +224,35 @@ interface ReadMoreSectionProps {
   onClick: (title: string) => void
 }
 
-function ArticleBody({ blocks, shareUrl, shareTitle, onShare }: ArticleBodyProps): ReactNode {
+function ArticleBody({ blocks, shareUrl, shareTitle, onShare, articleSlug, houseAds }: ArticleBodyProps): ReactNode {
+  const richTextBlocks = (blocks || []).filter(isRichTextComponent)
+
+  // The CMS stores most articles as one markdown block and `skipHtml` strips raw HTML, so ads can't live in the
+  // markdown. Cut the text at a safe boundary (a `##` heading, or a plain paragraph) and render the ad between.
+  const split = houseAds.inline
+    ? splitArticleMarkdown(richTextBlocks.map((block) => sanitizeCmsMarkdown(block.body || '')).join('\n\n'))
+    : null
+
   return (
     <BodyContent>
-      {blocks &&
-        blocks.map((block) =>
-          isRichTextComponent(block) ? <ArticleSharedRichTextComponent key={block.id} sharedRichText={block} /> : null,
-        )}
+      {split && houseAds.inline ? (
+        <>
+          <ArticleMarkdown content={split.head} />
+          <HouseAd
+            ad={houseAds.inline}
+            format="inline"
+            articleSlug={articleSlug}
+            position={1}
+            variant={`${houseAds.rule}:${split.strategy}`}
+          />
+          <ArticleMarkdown content={split.tail} />
+        </>
+      ) : (
+        richTextBlocks.map((block) => <ArticleSharedRichTextComponent key={block.id} sharedRichText={block} />)
+      )}
+      {houseAds.end && (
+        <HouseAd ad={houseAds.end} format="end" articleSlug={articleSlug} position={2} variant={houseAds.rule} />
+      )}
       <ShareBlock url={shareUrl} title={shareTitle} onShare={onShare} />
     </BodyContent>
   )
@@ -237,14 +314,17 @@ function ArticleHeader({
   )
 }
 
-function ArticleSharedRichTextComponent({ sharedRichText }: { sharedRichText: SharedRichTextComponent }): ReactNode {
-  const content = sanitizeCmsMarkdown(sharedRichText.body || '')
-
+/** Renders already-sanitized CMS markdown. */
+function ArticleMarkdown({ content }: { content: string }): ReactNode {
   return (
     <ReactMarkdown skipHtml remarkPlugins={[remarkAllowedHtmlImages]} components={{ img: MarkdownImage }}>
       {content}
     </ReactMarkdown>
   )
+}
+
+function ArticleSharedRichTextComponent({ sharedRichText }: { sharedRichText: SharedRichTextComponent }): ReactNode {
+  return <ArticleMarkdown content={sanitizeCmsMarkdown(sharedRichText.body || '')} />
 }
 
 function ArticleSubtitle({

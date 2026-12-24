@@ -8,6 +8,8 @@
       "@/pages/*": ["pages/*"],
       "@/styles/*": ["styles/*"],
       "@/data/*": ["data/*"],
+      "@/lib/*": ["lib/*"],
+      "@/modules/*": ["modules/*"],
       "@/util/*": ["util/*"]
     },
     "jsx": "preserve",
